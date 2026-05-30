@@ -4,7 +4,7 @@ import { logger } from "./logger.js";
 let clobClient = null;
 
 // Initialize Polymarket CLOB client if credentials exist
-export function initPolymarketClient() {
+export async function initPolymarketClient() {
   if (config.dryRun) {
     logger.info("Polymarket CLOB client running in DRY RUN mode (Read-Only).");
     return true;
@@ -31,6 +31,13 @@ export function initPolymarketClient() {
       chain: Chain.POLYGON,
       creds: credentials
     });
+
+    // Automatically derive API credentials dynamically if they are missing in .env!
+    if (!credentials) {
+      logger.info("Polymarket API Key credentials missing in environment variables. Deriving keys dynamically via EIP-712 wallet signature...");
+      clobClient.updateCreds(derivedCreds);
+      logger.info("Polymarket L2 API credentials derived successfully.");
+    }
 
     logger.info(`Successfully initialized Polymarket EIP-712 CLOB Client. Wallet Address: ${account.address}`);
     return true;
