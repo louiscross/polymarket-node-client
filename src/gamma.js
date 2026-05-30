@@ -26,10 +26,11 @@ export async function initPolymarketClient() {
       passphrase: apiPassphrase
     } : undefined;
 
+
     clobClient = new ClobClient({
       host: "https://clob.polymarket.com",
       chain: Chain.POLYGON,
-      creds: credentials
+      creds: credentials,
     });
 
     // Automatically derive API credentials dynamically if they are missing in .env!
