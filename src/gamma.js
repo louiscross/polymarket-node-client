@@ -3,6 +3,19 @@ import { logger } from "./logger.js";
 
 let clobClient = null;
 
+function parseClobTokenIds(field) {
+  if (!field) return [];
+  if (Array.isArray(field)) return field;
+  if (typeof field === "string") {
+    try {
+      return JSON.parse(field);
+    } catch (e) {
+      return [];
+    }
+  }
+  return [];
+}
+
 // Initialize Polymarket CLOB client if credentials exist
 export async function initPolymarketClient() {
   if (config.dryRun) {
