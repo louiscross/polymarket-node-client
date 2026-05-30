@@ -94,7 +94,8 @@ export async function findMarket(entity, club) {
 
     // Scan search matches for relevant keywords
     for (const m of markets) {
-      const title = (m.title || "").toLowerCase();
+      const questionText = m.question || m.title || "";
+      const title = questionText.toLowerCase();
       const slug = (m.slug || "").toLowerCase();
       const description = (m.description || "").toLowerCase();
 
@@ -117,14 +118,14 @@ export async function findMarket(entity, club) {
       if (club) {
         const clubLower = club.toLowerCase();
         if (title.includes(clubLower) || slug.includes(clubLower) || description.includes(clubLower)) {
-          logger.info(`Matched Polymarket Contract: "${m.title}" (ID: ${m.id})`);
+          logger.info(`Matched Polymarket Contract: "${questionText}" (ID: ${m.id})`);
           return m;
         }
       }
 
       // Fallback matching on entity name alone in the title
       if (title.includes(normalizedEntity)) {
-        logger.info(`Matched Polymarket Contract by entity name: "${m.title}" (ID: ${m.id})`);
+        logger.info(`Matched Polymarket Contract by entity name: "${questionText}" (ID: ${m.id})`);
         return m;
       }
     }
