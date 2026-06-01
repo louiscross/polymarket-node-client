@@ -1,5 +1,6 @@
 import { config } from "../config/index.js";
 import { logger } from "./logger.js";
+import { sendstatusGeneralAlert } from "./alerting.js";
 
 let clobClient = null;
 
@@ -54,6 +55,8 @@ export async function initPolymarketClient() {
     }
 
     logger.info(`Successfully initialized Polymarket EIP-712 CLOB Client. Wallet Address: ${account.address}`);
+    // Run initial balance check asynchronously
+    checkWalletBalance().catch(() => {});
     return true;
   } catch (error) {
     logger.error("Failed to initialize Polymarket CLOB Client", { error: error.message });
@@ -387,4 +390,41 @@ export async function findMarket(entity, club, includeClosed = false, eventType 
  * @param {string} side - "YES" or "NO" outcome
  * @returns {Promise<{success: boolean, price: number, size: number, tx: string|null}>} Result details
  */
+
+/**
+ * Checks the live USDC balance of the Polymarket account.
+ * Dispatches a alerting warning alert if the balance falls below thresholds.
+ * 
+ * @returns {Promise<number|null>} Live USDC balance or null on error
+ */
+export async function checkWalletBalance() {
+  if (config.dryRun || !clobClient) {
+    logger.info("[BALANCE CHECK] Skipped in DRY RUN mode.");
+    return null;
+  }
+
+  try {
+    const response = await clobClient.getBalanceAllowance({ asset_type: "COLLATERAL" });
+    const usdcBalance = Number(response.balance);
+    
+    logger.info(`🏦 Live Account Balance Check: $${usdcBalance.toFixed(2)} USDC`);
+    
+    // Warning thresholds
+    if (usdcBalance < 5.00) {
+      const alertMsg = `⚠️ <b>CRITICAL WALLET BALANCE WARNING</b> ⚠️\n\nYour Polymarket wallet balance is critically low: <b>$${usdcBalance.toFixed(2)} USDC</b>.\n\nPlease top up your wallet to ensure trades can continue executing!`;
+      logger.warn(alertMsg);
+      // Dispatch alert to alerting
+      sendstatusGeneralAlert(alertMsg).catch(() => {});
+    } else if (usdcBalance < 15.00) {
+      const alertMsg = `⚠️ <b>WALLET BALANCE WARNING</b> ⚠️\n\nYour Polymarket wallet balance is low: <b>$${usdcBalance.toFixed(2)} USDC</b>.`;
+      logger.warn(alertMsg);
+      sendstatusGeneralAlert(alertMsg).catch(() => {});
+    }
+
+    return usdcBalance;
+  } catch (error) {
+    logger.error("Failed to check Polymarket account balance", { error: error.message });
+    return null;
+  }
+}
 
