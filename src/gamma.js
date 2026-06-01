@@ -62,11 +62,50 @@ export async function initPolymarketClient() {
 }
 
 /**
+ * Smart helper to check if a market is relevant to a parsed entity.
+ * Supports person names (matching full name or surname) and general topics.
+ */
+function matchEntity(title, eventTitle, entity) {
+  if (!entity) return false;
+  const titleLower = title.toLowerCase();
+  const eventTitleLower = eventTitle.toLowerCase();
+  const entityLower = entity.toLowerCase();
+  
+  // Topic matching: Weather
+  if (entityLower === "weather") {
+    const weatherKeywords = ["weather", "precipitation", "temperature", "temp", "rain", "snow", "degrees", "celsius", "fahrenheit", "storm", "hot", "cold", "forecast", "sun", "sunny", "wind", "windy"];
+    return weatherKeywords.some(kw => titleLower.includes(kw) || eventTitleLower.includes(kw));
+  }
+  
+  // Topic matching: Politics
+  if (entityLower === "politics" || entityLower === "election" || entityLower === "trump") {
+    const politicsKeywords = ["president", "election", "vote", "resign", "impeach", "senate", "house", "governor", "mayor", "court", "ruling", "office", "administration", "trump"];
+    return politicsKeywords.some(kw => titleLower.includes(kw) || eventTitleLower.includes(kw));
+  }
+  
+  // Person/Object matching: Direct substring check (contains name)
+  if (titleLower.includes(entityLower) || eventTitleLower.includes(entityLower)) {
+    return true;
+  }
+  
+  // Handle full name to surname/parts matching (e.g. "Lewis Hall" matches "Hall", "Massimiliano Allegri" matches "Allegri")
+  const words = entityLower.split(/\s+/).filter(w => w.length > 2);
+  if (words.length > 1) {
+    const surname = words[words.length - 1];
+    if (titleLower.includes(surname) || eventTitleLower.includes(surname)) {
+      return true;
+    }
+  }
+  
+  return false;
+}
+
+/**
  * Searches Polymarket Gamma API for active markets matching the entity and target club.
  * 
  * @param {string} entity - Name of player/manager
  * @param {string} club - Target club name (optional)
- * @returns {Promise<Object|null>} Match market details or null
+ * @returns {Promise<Object[]>} Match market details or empty array
  */
 export async function findMarket(entity, club, includeClosed = false) {
   if (!entity) return [];
@@ -110,8 +149,9 @@ export async function findMarket(entity, club, includeClosed = false) {
         const title = questionText.toLowerCase();
         const normalizedTitle = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
-        // Event relevance checks
+        // Event relevance checks (expanded to include weather, politics, and sports performance)
         const isTransferOrSacking = 
+          normalizedTitle.includes(normalizedEntity) || // If it mentions the entity directly, it is relevant
           normalizedTitle.includes("join") || 
           normalizedTitle.includes("sign") || 
           normalizedTitle.includes("transfer") || 
@@ -121,11 +161,43 @@ export async function findMarket(entity, club, includeClosed = false) {
           normalizedTitle.includes("appoint") ||
           normalizedTitle.includes("go to") ||
           normalizedTitle.includes("move to") ||
-          normalizedTitle.includes("play for") ||
+          normalizedTitle.includes("play") ||       
+          normalizedTitle.includes("playing") ||    
+          normalizedTitle.includes("squad") ||      
+          normalizedTitle.includes("call up") ||    
+          normalizedTitle.includes("called up") ||
+          normalizedTitle.includes("selection") ||  
+          normalizedTitle.includes("selected") ||
           normalizedTitle.includes("signing") ||
           normalizedTitle.includes("to ") ||
           normalizedTitle.includes("contract") ||
-          normalizedTitle.includes("president") || // Temp test political keyword
+          normalizedTitle.includes("president") || 
+          normalizedTitle.includes("out as") ||     
+          normalizedTitle.includes("out by") ||
+          normalizedTitle.includes("impeached") ||
+          normalizedTitle.includes("removed") ||
+          // Expanded keywords:
+          normalizedTitle.includes("precipitation") ||
+          normalizedTitle.includes("temperature") ||
+          normalizedTitle.includes("weather") ||
+          normalizedTitle.includes("rain") ||
+          normalizedTitle.includes("snow") ||
+          normalizedTitle.includes("temp") ||
+          normalizedTitle.includes("degrees") ||
+          normalizedTitle.includes("celsius") ||
+          normalizedTitle.includes("fahrenheit") ||
+          normalizedTitle.includes("resign") ||
+          normalizedTitle.includes("election") ||
+          normalizedTitle.includes("vote") ||
+          normalizedTitle.includes("score") ||
+          normalizedTitle.includes("goal") ||
+          normalizedTitle.includes("goals") ||
+          normalizedTitle.includes("assist") ||
+          normalizedTitle.includes("assists") ||
+          normalizedTitle.includes("top goalscorer") ||
+          normalizedTitle.includes("scorer") ||
+          normalizedTitle.includes("win") ||
+          normalizedTitle.includes("beat") ||
           (club && normalizedTitle.includes(normalizedEntity) && 
            (normalizedTitle.includes(club.toLowerCase()) || 
             normalizedEventSlug.includes(club.toLowerCase()) || 
@@ -154,21 +226,24 @@ export async function findMarket(entity, club, includeClosed = false) {
 
         m.yesPrice = yesPrice;
         m.noPrice = noPrice;
-        m.slug = event.slug; // Link back to the parent event page
+        m.slug = event.slug; 
         m.title = questionText;
 
-        // Match check
+        // Match check logic:
         let matches = false;
 
-        if (club) {
+        // 1. Check if it matches the entity using our smart entity matching helper
+        if (matchEntity(normalizedTitle, normalizedEventTitle, normalizedEntity)) {
+          matches = true;
+        }
+
+        // 2. If entity is generic or null, match based on target club / location
+        const isTopicOrNull = !normalizedEntity || normalizedEntity === "manager" || normalizedEntity === "coach" || normalizedEntity === "weather" || normalizedEntity === "politics";
+        if (isTopicOrNull && club) {
           const clubLower = club.toLowerCase();
           if (normalizedTitle.includes(clubLower) || normalizedEventSlug.includes(clubLower) || normalizedEventDescription.includes(clubLower)) {
             matches = true;
           }
-        }
-
-        if (normalizedTitle.includes(normalizedEntity) || normalizedEventTitle.includes(normalizedEntity)) {
-          matches = true;
         }
 
         if (matches) {
