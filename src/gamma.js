@@ -74,116 +74,120 @@ export async function findMarket(entity, club, includeClosed = false) {
   // Normalize inputs (strip accents and lowercase)
   const normalizedEntity = entity.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   
-  const searchUrl = new URL("https://gamma-api.polymarket.com/markets");
-  if (!includeClosed) {
-    searchUrl.searchParams.set("active", "true");
-    searchUrl.searchParams.set("closed", "false");
-  }
-  searchUrl.searchParams.set("limit", "15");
-  searchUrl.searchParams.set("query", normalizedEntity);
-
   try {
-    const response = await fetch(searchUrl);
-    if (!response.ok) {
-      throw new Error(`Gamma Search HTTP ${response.status}`);
-    }
+    // Fetch pages 1 and 2 of public-search in parallel (yields top 10 matching events)
+    const pages = [1, 2];
+    const fetchPromises = pages.map(page => 
+      fetch(`https://gamma-api.polymarket.com/public-search?q=${encodeURIComponent(normalizedEntity)}&page=${page}`)
+        .then(res => res.ok ? res.json() : { events: [] })
+        .catch(() => ({ events: [] }))
+    );
 
-    const markets = await response.json();
-    if (!Array.isArray(markets) || markets.length === 0) {
-      logger.info(`No active Polymarket contracts found for entity "${entity}".`);
-      return [];
-    }
+    const results = await Promise.all(fetchPromises);
+    const events = results.flatMap(r => Array.isArray(r.events) ? r.events : []);
 
     const matchedMarkets = [];
-    const seenIds = new Set();
+    const seenMarketIds = new Set();
 
-    // Scan search matches for relevant keywords
-    for (const m of markets) {
-      if (seenIds.has(m.id)) continue;
-
-      const questionText = m.question || m.title || "";
-      const title = questionText.toLowerCase();
-      const slug = (m.slug || "").toLowerCase();
-      const description = (m.description || "").toLowerCase();
-
-      // Normalize candidate strings to strip accents for robust matching
-      const normalizedTitle = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-      const normalizedSlug = slug.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-      const normalizedDescription = description.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-
-      // Ensure the market is binary/tradable
-      if (!m.clobTokenIds) continue;
-
-      // Event relevance checks
-      const isTransferOrSacking = 
-        normalizedTitle.includes("join") || 
-        normalizedTitle.includes("sign") || 
-        normalizedTitle.includes("transfer") || 
-        normalizedTitle.includes("sacked") || 
-        normalizedTitle.includes("manager") ||
-        normalizedTitle.includes("leave") ||
-        normalizedTitle.includes("appoint") ||
-        normalizedTitle.includes("go to") ||
-        normalizedTitle.includes("move to") ||
-        normalizedTitle.includes("play for") ||
-        normalizedTitle.includes("signing") ||
-        normalizedTitle.includes("to ") ||
-        normalizedTitle.includes("contract") ||
-        normalizedTitle.includes("president") || // Temp test political keyword
-        (club && normalizedTitle.includes(normalizedEntity) && 
-         (normalizedTitle.includes(club.toLowerCase()) || 
-          normalizedSlug.includes(club.toLowerCase()) || 
-          normalizedDescription.includes(club.toLowerCase())));
-
-      if (!isTransferOrSacking) continue;
-
-      // Parse current prices
-      let yesPrice = 0.50;
-      let noPrice = 0.50;
-      try {
-        if (m.outcomePrices) {
-          const prices = JSON.parse(m.outcomePrices);
-          yesPrice = Number(prices[0] || 0.50);
-          noPrice = Number(prices[1] || 0.50);
-        } else if (m.price) {
-          yesPrice = Number(m.price);
-          noPrice = 1.00 - yesPrice;
-        }
-      } catch (e) {
-        if (m.price) {
-          yesPrice = Number(m.price);
-          noPrice = 1.00 - yesPrice;
-        }
+    for (const event of events) {
+      // Apply event filters
+      if (!includeClosed && (event.active === false || event.closed === true)) {
+        continue;
       }
 
-      m.yesPrice = yesPrice;
-      m.noPrice = noPrice;
+      const eventTitle = (event.title || "").toLowerCase();
+      const eventSlug = (event.slug || "").toLowerCase();
+      const eventDescription = (event.description || "").toLowerCase();
 
-      // Match check
-      let matches = false;
+      const normalizedEventTitle = eventTitle.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      const normalizedEventSlug = eventSlug.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      const normalizedEventDescription = eventDescription.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
-      if (club) {
-        const clubLower = club.toLowerCase();
-        if (normalizedTitle.includes(clubLower) || normalizedSlug.includes(clubLower) || normalizedDescription.includes(clubLower)) {
+      if (!Array.isArray(event.markets)) continue;
+
+      for (const m of event.markets) {
+        if (seenMarketIds.has(m.id)) continue;
+
+        // Ensure the market is active/binary and accepting orders if required
+        if (!includeClosed && m.acceptingOrders === false) continue;
+        if (!m.clobTokenIds) continue;
+
+        const questionText = m.question || m.title || event.title || "";
+        const title = questionText.toLowerCase();
+        const normalizedTitle = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+        // Event relevance checks
+        const isTransferOrSacking = 
+          normalizedTitle.includes("join") || 
+          normalizedTitle.includes("sign") || 
+          normalizedTitle.includes("transfer") || 
+          normalizedTitle.includes("sacked") || 
+          normalizedTitle.includes("manager") ||
+          normalizedTitle.includes("leave") ||
+          normalizedTitle.includes("appoint") ||
+          normalizedTitle.includes("go to") ||
+          normalizedTitle.includes("move to") ||
+          normalizedTitle.includes("play for") ||
+          normalizedTitle.includes("signing") ||
+          normalizedTitle.includes("to ") ||
+          normalizedTitle.includes("contract") ||
+          normalizedTitle.includes("president") || // Temp test political keyword
+          (club && normalizedTitle.includes(normalizedEntity) && 
+           (normalizedTitle.includes(club.toLowerCase()) || 
+            normalizedEventSlug.includes(club.toLowerCase()) || 
+            normalizedEventDescription.includes(club.toLowerCase())));
+
+        if (!isTransferOrSacking) continue;
+
+        // Parse current prices
+        let yesPrice = 0.50;
+        let noPrice = 0.50;
+        try {
+          if (m.outcomePrices) {
+            const prices = typeof m.outcomePrices === "string" ? JSON.parse(m.outcomePrices) : m.outcomePrices;
+            yesPrice = Number(prices[0] || 0.50);
+            noPrice = Number(prices[1] || 0.50);
+          } else if (m.price) {
+            yesPrice = Number(m.price);
+            noPrice = 1.00 - yesPrice;
+          }
+        } catch (e) {
+          if (m.price) {
+            yesPrice = Number(m.price);
+            noPrice = 1.00 - yesPrice;
+          }
+        }
+
+        m.yesPrice = yesPrice;
+        m.noPrice = noPrice;
+        m.slug = event.slug; // Link back to the parent event page
+        m.title = questionText;
+
+        // Match check
+        let matches = false;
+
+        if (club) {
+          const clubLower = club.toLowerCase();
+          if (normalizedTitle.includes(clubLower) || normalizedEventSlug.includes(clubLower) || normalizedEventDescription.includes(clubLower)) {
+            matches = true;
+          }
+        }
+
+        if (normalizedTitle.includes(normalizedEntity) || normalizedEventTitle.includes(normalizedEntity)) {
           matches = true;
         }
-      }
 
-      if (normalizedTitle.includes(normalizedEntity)) {
-        matches = true;
-      }
-
-      if (matches) {
-        m.title = questionText;
-        seenIds.add(m.id);
-        matchedMarkets.push(m);
+        if (matches) {
+          seenMarketIds.add(m.id);
+          matchedMarkets.push(m);
+        }
       }
     }
 
     logger.info(`Matched ${matchedMarkets.length} Polymarket contracts for entity "${entity}".`);
     return matchedMarkets;
   } catch (error) {
-    logger.error("Error querying Polymarket Gamma API", { error: error.message, entity });
+    logger.error("Error searching Polymarket public-search API", { error: error.message, entity });
     return [];
   }
 }
