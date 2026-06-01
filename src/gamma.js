@@ -210,6 +210,21 @@ export async function findMarket(entity, club, includeClosed = false, eventType 
           }
         }
 
+        if (eventType === "performance") {
+          // Reject transfer-specific market questions if the news is strictly about international performance/squads
+          const isTransferMarket = 
+            (normalizedTitle.includes("play for") && (normalizedTitle.includes("next?") || normalizedTitle.includes("next club") || normalizedTitle.includes("another team"))) ||
+            normalizedTitle.includes("join") ||
+            normalizedTitle.includes("transfer") ||
+            normalizedTitle.includes("play for team") ||
+            normalizedTitle.includes("another team next") ||
+            /team [a-z] next/.test(normalizedTitle);
+            
+          if (isTransferMarket) {
+            continue;
+          }
+        }
+
         // Event relevance checks (expanded to include weather, politics, and sports performance)
         const isTransferOrSacking = 
           normalizedTitle.includes(normalizedEntity) || // If it mentions the entity directly, it is relevant
