@@ -323,8 +323,7 @@ export async function findMarket(entity, club, includeClosed = false, eventType 
 }
 
 /**
- * DECOMMISSIONED: Placed signed orders to Polymarket CLOB.
- * Now operating strictly in News-to-Market passive correlation mode.
+ * Submits a signed order to Polymarket CLOB. Supports Dry-Run simulation.
  * 
  * @param {Object} market - The matched market metadata
  * @param {string} side - "YES" or "NO" outcome
