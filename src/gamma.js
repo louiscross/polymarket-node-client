@@ -68,15 +68,17 @@ export async function initPolymarketClient() {
  * @param {string} club - Target club name (optional)
  * @returns {Promise<Object|null>} Match market details or null
  */
-export async function findMarket(entity, club) {
+export async function findMarket(entity, club, includeClosed = false) {
   if (!entity) return null;
 
   // Normalize inputs (strip accents and lowercase)
   const normalizedEntity = entity.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   
   const searchUrl = new URL("https://gamma-api.polymarket.com/markets");
-  searchUrl.searchParams.set("active", "true");
-  searchUrl.searchParams.set("closed", "false");
+  if (!includeClosed) {
+    searchUrl.searchParams.set("active", "true");
+    searchUrl.searchParams.set("closed", "false");
+  }
   searchUrl.searchParams.set("limit", "10");
   searchUrl.searchParams.set("query", normalizedEntity);
 
@@ -99,38 +101,44 @@ export async function findMarket(entity, club) {
       const slug = (m.slug || "").toLowerCase();
       const description = (m.description || "").toLowerCase();
 
+      // Normalize candidate strings to strip accents for robust matching
+      const normalizedTitle = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      const normalizedSlug = slug.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      const normalizedDescription = description.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
       // Ensure the market is binary or has clear outcomes
       if (!m.clobTokenIds) continue;
 
       // Event relevance checks
       const isTransferOrSacking = 
-        title.includes("join") || 
-        title.includes("sign") || 
-        title.includes("transfer") || 
-        title.includes("sacked") || 
-        title.includes("manager") ||
-        title.includes("leave") ||
-        title.includes("appoint") ||
-        title.includes("go to") ||
-        title.includes("move to") ||
-        title.includes("play for") ||
-        title.includes("signing") ||
-        title.includes("to ") ||
-        (club && title.includes(normalizedEntity) && (title.includes(club.toLowerCase()) || slug.includes(club.toLowerCase()) || description.includes(club.toLowerCase())));
+        normalizedTitle.includes("join") || 
+        normalizedTitle.includes("sign") || 
+        normalizedTitle.includes("transfer") || 
+        normalizedTitle.includes("sacked") || 
+        normalizedTitle.includes("manager") ||
+        normalizedTitle.includes("leave") ||
+        normalizedTitle.includes("appoint") ||
+        normalizedTitle.includes("go to") ||
+        normalizedTitle.includes("move to") ||
+        normalizedTitle.includes("play for") ||
+        normalizedTitle.includes("signing") ||
+        normalizedTitle.includes("to ") ||
+        normalizedTitle.includes("contract") ||
+        (club && normalizedTitle.includes(normalizedEntity) && (normalizedTitle.includes(club.toLowerCase()) || normalizedSlug.includes(club.toLowerCase()) || normalizedDescription.includes(club.toLowerCase())));
 
       if (!isTransferOrSacking) continue;
 
       // If club is specified, try to find a match including the club
       if (club) {
         const clubLower = club.toLowerCase();
-        if (title.includes(clubLower) || slug.includes(clubLower) || description.includes(clubLower)) {
+        if (normalizedTitle.includes(clubLower) || normalizedSlug.includes(clubLower) || normalizedDescription.includes(clubLower)) {
           logger.info(`Matched Polymarket Contract: "${questionText}" (ID: ${m.id})`);
           return m;
         }
       }
 
       // Fallback matching on entity name alone in the title
-      if (title.includes(normalizedEntity)) {
+      if (normalizedTitle.includes(normalizedEntity)) {
         logger.info(`Matched Polymarket Contract by entity name: "${questionText}" (ID: ${m.id})`);
         return m;
       }
