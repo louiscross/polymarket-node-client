@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { run } from "./db.js";
 
 // Ensure logs directory exists
 const logDir = "logs";
@@ -17,6 +18,7 @@ function formatMessage(level, message, meta) {
 }
 
 function writeLog(level, message, meta) {
+  const timestamp = new Date().toISOString();
   const msg = formatMessage(level, message, meta);
   process.stdout.write(msg);
   
@@ -24,6 +26,15 @@ function writeLog(level, message, meta) {
   if (level === "ERROR") {
     fs.appendFileSync(errorFile, msg);
   }
+
+  // Asynchronously log to the database (PostgreSQL/SQLite) without blocking
+  const metaStr = meta ? JSON.stringify(meta) : null;
+  run(
+    "INSERT INTO system_logs (level, message, meta, timestamp) VALUES (?, ?, ?, ?)",
+    [level, message, metaStr, timestamp]
+  ).catch(() => {
+    // Silent catch to prevent infinite feedback loop if DB encounters errors
+  });
 }
 
 export const logger = {

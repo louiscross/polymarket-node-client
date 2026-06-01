@@ -110,7 +110,13 @@ export async function findMarket(entity, club) {
         title.includes("sacked") || 
         title.includes("manager") ||
         title.includes("leave") ||
-        title.includes("appoint");
+        title.includes("appoint") ||
+        title.includes("go to") ||
+        title.includes("move to") ||
+        title.includes("play for") ||
+        title.includes("signing") ||
+        title.includes("to ") ||
+        (club && title.includes(normalizedEntity) && (title.includes(club.toLowerCase()) || slug.includes(club.toLowerCase()) || description.includes(club.toLowerCase())));
 
       if (!isTransferOrSacking) continue;
 
