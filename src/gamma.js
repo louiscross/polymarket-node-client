@@ -75,16 +75,10 @@ export async function findMarket(entity, club, includeClosed = false) {
   const normalizedEntity = entity.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   
   try {
-    // Fetch pages 1 and 2 of public-search in parallel (yields top 10 matching events)
-    const pages = [1, 2];
-    const fetchPromises = pages.map(page => 
-      fetch(`https://gamma-api.polymarket.com/public-search?q=${encodeURIComponent(normalizedEntity)}&page=${page}`)
-        .then(res => res.ok ? res.json() : { events: [] })
-        .catch(() => ({ events: [] }))
-    );
-
-    const results = await Promise.all(fetchPromises);
-    const events = results.flatMap(r => Array.isArray(r.events) ? r.events : []);
+    // Fetch top 30 matching events from public-search in a single request
+    const response = await fetch(`https://gamma-api.polymarket.com/public-search?q=${encodeURIComponent(normalizedEntity)}&limit_per_type=30`);
+    const data = response.ok ? await response.json() : { events: [] };
+    const events = Array.isArray(data.events) ? data.events : [];
 
     const matchedMarkets = [];
     const seenMarketIds = new Set();
