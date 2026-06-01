@@ -69,7 +69,7 @@ export async function initPolymarketClient() {
  * @returns {Promise<Object|null>} Match market details or null
  */
 export async function findMarket(entity, club, includeClosed = false) {
-  if (!entity) return null;
+  if (!entity) return [];
 
   // Normalize inputs (strip accents and lowercase)
   const normalizedEntity = entity.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -79,7 +79,7 @@ export async function findMarket(entity, club, includeClosed = false) {
     searchUrl.searchParams.set("active", "true");
     searchUrl.searchParams.set("closed", "false");
   }
-  searchUrl.searchParams.set("limit", "10");
+  searchUrl.searchParams.set("limit", "15");
   searchUrl.searchParams.set("query", normalizedEntity);
 
   try {
@@ -91,11 +91,16 @@ export async function findMarket(entity, club, includeClosed = false) {
     const markets = await response.json();
     if (!Array.isArray(markets) || markets.length === 0) {
       logger.info(`No active Polymarket contracts found for entity "${entity}".`);
-      return null;
+      return [];
     }
+
+    const matchedMarkets = [];
+    const seenIds = new Set();
 
     // Scan search matches for relevant keywords
     for (const m of markets) {
+      if (seenIds.has(m.id)) continue;
+
       const questionText = m.question || m.title || "";
       const title = questionText.toLowerCase();
       const slug = (m.slug || "").toLowerCase();
@@ -106,7 +111,7 @@ export async function findMarket(entity, club, includeClosed = false) {
       const normalizedSlug = slug.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
       const normalizedDescription = description.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
-      // Ensure the market is binary or has clear outcomes
+      // Ensure the market is binary/tradable
       if (!m.clobTokenIds) continue;
 
       // Event relevance checks
@@ -124,37 +129,69 @@ export async function findMarket(entity, club, includeClosed = false) {
         normalizedTitle.includes("signing") ||
         normalizedTitle.includes("to ") ||
         normalizedTitle.includes("contract") ||
-        (club && normalizedTitle.includes(normalizedEntity) && (normalizedTitle.includes(club.toLowerCase()) || normalizedSlug.includes(club.toLowerCase()) || normalizedDescription.includes(club.toLowerCase())));
+        (club && normalizedTitle.includes(normalizedEntity) && 
+         (normalizedTitle.includes(club.toLowerCase()) || 
+          normalizedSlug.includes(club.toLowerCase()) || 
+          normalizedDescription.includes(club.toLowerCase())));
 
       if (!isTransferOrSacking) continue;
 
-      // If club is specified, try to find a match including the club
-      if (club) {
-        const clubLower = club.toLowerCase();
-        if (normalizedTitle.includes(clubLower) || normalizedSlug.includes(clubLower) || normalizedDescription.includes(clubLower)) {
-          logger.info(`Matched Polymarket Contract: "${questionText}" (ID: ${m.id})`);
-          return m;
+      // Parse current prices
+      let yesPrice = 0.50;
+      let noPrice = 0.50;
+      try {
+        if (m.outcomePrices) {
+          const prices = JSON.parse(m.outcomePrices);
+          yesPrice = Number(prices[0] || 0.50);
+          noPrice = Number(prices[1] || 0.50);
+        } else if (m.price) {
+          yesPrice = Number(m.price);
+          noPrice = 1.00 - yesPrice;
+        }
+      } catch (e) {
+        if (m.price) {
+          yesPrice = Number(m.price);
+          noPrice = 1.00 - yesPrice;
         }
       }
 
-      // Fallback matching on entity name alone in the title
+      m.yesPrice = yesPrice;
+      m.noPrice = noPrice;
+
+      // Match check
+      let matches = false;
+
+      if (club) {
+        const clubLower = club.toLowerCase();
+        if (normalizedTitle.includes(clubLower) || normalizedSlug.includes(clubLower) || normalizedDescription.includes(clubLower)) {
+          matches = true;
+        }
+      }
+
       if (normalizedTitle.includes(normalizedEntity)) {
-        logger.info(`Matched Polymarket Contract by entity name: "${questionText}" (ID: ${m.id})`);
-        return m;
+        matches = true;
+      }
+
+      if (matches) {
+        seenIds.add(m.id);
+        matchedMarkets.push(m);
       }
     }
 
-    return null;
+    logger.info(`Matched ${matchedMarkets.length} Polymarket contracts for entity "${entity}".`);
+    return matchedMarkets;
   } catch (error) {
     logger.error("Error querying Polymarket Gamma API", { error: error.message, entity });
-    return null;
+    return [];
   }
 }
 
 /**
- * Submits a signed order to Polymarket CLOB. Supports Dry-Run simulation.
+ * DECOMMISSIONED: Placed signed orders to Polymarket CLOB.
+ * Now operating strictly in News-to-Market passive correlation mode.
  * 
  * @param {Object} market - The matched market metadata
  * @param {string} side - "YES" or "NO" outcome
  * @returns {Promise<{success: boolean, price: number, size: number, tx: string|null}>} Result details
  */
+
