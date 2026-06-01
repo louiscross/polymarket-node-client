@@ -129,6 +129,7 @@ export async function findMarket(entity, club, includeClosed = false) {
         normalizedTitle.includes("signing") ||
         normalizedTitle.includes("to ") ||
         normalizedTitle.includes("contract") ||
+        normalizedTitle.includes("president") || // Temp test political keyword
         (club && normalizedTitle.includes(normalizedEntity) && 
          (normalizedTitle.includes(club.toLowerCase()) || 
           normalizedSlug.includes(club.toLowerCase()) || 
@@ -173,6 +174,7 @@ export async function findMarket(entity, club, includeClosed = false) {
       }
 
       if (matches) {
+        m.title = questionText;
         seenIds.add(m.id);
         matchedMarkets.push(m);
       }
