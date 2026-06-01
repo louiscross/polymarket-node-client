@@ -107,7 +107,7 @@ function matchEntity(title, eventTitle, entity) {
  * @param {string} club - Target club name (optional)
  * @returns {Promise<Object[]>} Match market details or empty array
  */
-export async function findMarket(entity, club, includeClosed = false) {
+export async function findMarket(entity, club, includeClosed = false, eventType = "other") {
   if (!entity) return [];
 
   // Normalize inputs (strip accents and lowercase)
@@ -138,6 +138,35 @@ export async function findMarket(entity, club, includeClosed = false) {
 
       if (!Array.isArray(event.markets)) continue;
 
+      const eventTags = Array.isArray(event.tags) ? event.tags.map(t => (t.slug || "").toLowerCase()) : [];
+      
+      const isSportsEvent = ["transfer", "signing", "sacking", "performance"].includes(eventType);
+      const isPoliticsEvent = eventType === "politics";
+      const isWeatherEvent = eventType === "weather";
+
+      if (isSportsEvent) {
+        const hasPoliticsTag = eventTags.some(tag => tag.includes("politics") || tag.includes("election") || tag.includes("primary") || tag.includes("primaries") || tag.includes("president") || tag.includes("government") || tag.includes("governor") || tag.includes("mayor"));
+        if (hasPoliticsTag) {
+          continue;
+        }
+      }
+
+      if (isPoliticsEvent) {
+        const hasPoliticsTag = eventTags.some(tag => tag.includes("politics") || tag.includes("election") || tag.includes("primary") || tag.includes("primaries") || tag.includes("president") || tag.includes("government") || tag.includes("global-elections"));
+        const hasSportsTag = eventTags.some(tag => tag.includes("sports") || tag.includes("soccer") || tag.includes("football") || tag.includes("nfl") || tag.includes("nba") || tag.includes("ufc"));
+        if (hasSportsTag && !hasPoliticsTag) {
+          continue;
+        }
+      }
+
+      if (isWeatherEvent) {
+        const hasWeatherTag = eventTags.some(tag => tag.includes("weather") || tag.includes("climate") || tag.includes("science"));
+        const hasSportsTag = eventTags.some(tag => tag.includes("sports") || tag.includes("soccer") || tag.includes("football") || tag.includes("nfl"));
+        if (hasSportsTag && !hasWeatherTag) {
+          continue;
+        }
+      }
+
       for (const m of event.markets) {
         if (seenMarketIds.has(m.id)) continue;
 
@@ -148,6 +177,38 @@ export async function findMarket(entity, club, includeClosed = false) {
         const questionText = m.question || m.title || event.title || "";
         const title = questionText.toLowerCase();
         const normalizedTitle = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+        if (isSportsEvent) {
+          // Reject political keyword matches in the market question/title
+          const hasPoliticsKeywords = 
+            normalizedTitle.includes("election") || 
+            normalizedTitle.includes("governor") || 
+            normalizedTitle.includes("senate") || 
+            normalizedTitle.includes("house") || 
+            normalizedTitle.includes("mayor") || 
+            normalizedTitle.includes("democrat") || 
+            normalizedTitle.includes("republican") || 
+            normalizedTitle.includes("primary") || 
+            normalizedTitle.includes("primaries") || 
+            normalizedTitle.includes("gop") || 
+            normalizedTitle.includes("white house") || 
+            normalizedTitle.includes("parliament") || 
+            normalizedTitle.includes("chancellor");
+          
+          // Allow if there are sports context clues
+          const hasSportsClues = 
+            normalizedTitle.includes("fc") || 
+            normalizedTitle.includes("club") || 
+            normalizedTitle.includes("join") || 
+            normalizedTitle.includes("transfer") || 
+            normalizedTitle.includes("sign") || 
+            normalizedTitle.includes("squad") || 
+            normalizedTitle.includes("play");
+            
+          if (hasPoliticsKeywords && !hasSportsClues) {
+            continue;
+          }
+        }
 
         // Event relevance checks (expanded to include weather, politics, and sports performance)
         const isTransferOrSacking = 
