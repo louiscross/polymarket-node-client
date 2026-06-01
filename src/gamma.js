@@ -322,6 +322,49 @@ export async function findMarket(entity, club, includeClosed = false, eventType 
           }
         }
 
+        // 3. CRITICAL RISK & COST MITIGATION SAFEGUARD:
+        // If a specific target club is resolved (e.g. "FC Cincinnati" or "Chelsea") and this is a transfer, signing, or sacking event,
+        // we strictly filter out any contract that does not mention the target club or its known aliases.
+        // This stops us from evaluating unrelated contracts (e.g. evaluating 20 Ronaldo markets when the news is about Cincinnati).
+        if (matches && club && ["transfer", "signing", "sacking"].includes(eventType)) {
+          const clubLower = club.toLowerCase();
+          const titleLower = normalizedTitle;
+          const descLower = normalizedEventDescription;
+          const slugLower = normalizedEventSlug;
+
+          const clubWords = clubLower.split(/\s+/).filter(w => w.length > 2);
+          const hasDirectMatch = clubWords.length > 0 && clubWords.some(w => titleLower.includes(w) || descLower.includes(w) || slugLower.includes(w));
+
+          let hasAliasMatch = false;
+          const CLUB_ALIASES = {
+            "al-hilal": ["saudi", "spl", "pro league"],
+            "al-nassr": ["saudi", "spl", "pro league"],
+            "manchester united": ["united", "mufc"],
+            "manchester city": ["city", "mancity"],
+            "real madrid": ["madrid", "la liga"],
+            "barcelona": ["barca", "la liga"],
+            "fc cincinnati": ["cincinnati", "mls"],
+            "chelsea": ["premier league"],
+            "bayern munich": ["bayern", "bundesliga"],
+            "psg": ["paris", "ligue 1"],
+            "juventus": ["juve", "serie a"],
+            "inter miami": ["miami", "mls"]
+          };
+
+          for (const [key, aliases] of Object.entries(CLUB_ALIASES)) {
+            if (clubLower.includes(key) || key.includes(clubLower)) {
+              if (aliases.some(alias => titleLower.includes(alias) || descLower.includes(alias))) {
+                hasAliasMatch = true;
+                break;
+              }
+            }
+          }
+
+          if (!hasDirectMatch && !hasAliasMatch) {
+            matches = false;
+          }
+        }
+
         if (matches) {
           seenMarketIds.add(m.id);
           matchedMarkets.push(m);
