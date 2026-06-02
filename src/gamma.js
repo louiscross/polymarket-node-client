@@ -2,7 +2,7 @@ import { config } from "../config/index.js";
 import { logger } from "./logger.js";
 import { sendstatusGeneralAlert } from "./alerting.js";
 
-let clobClient = null;
+export let clobClient = null;
 
 function parseClobTokenIds(field) {
   if (!field) return [];
