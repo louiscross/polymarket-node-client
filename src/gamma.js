@@ -21,6 +21,15 @@ function parseClobTokenIds(field) {
 export async function initPolymarketClient() {
   if (config.dryRun) {
     logger.info("Polymarket CLOB client running in DRY RUN mode (Read-Only).");
+    try {
+      clobClient = new ClobClient({
+        host: "https://clob.polymarket.com",
+        chain: Chain.POLYGON
+      });
+      logger.info("Read-only Polymarket CLOB Client initialized for public endpoints.");
+    } catch (e) {
+      logger.warn("Failed to initialize read-only CLOB client", { error: e.message });
+    }
     return true;
   }
 
