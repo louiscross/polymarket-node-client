@@ -126,10 +126,42 @@ export async function findMarket(entity, club, includeClosed = false, eventType 
   const normalizedEntity = entity.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   
   try {
-    // Fetch top 30 matching events from public-search in a single request
-    const response = await fetch(`https://gamma-api.polymarket.com/public-search?q=${encodeURIComponent(normalizedEntity)}&limit_per_type=30`);
-    const data = response.ok ? await response.json() : { events: [] };
-    const events = Array.isArray(data.events) ? data.events : [];
+    const queries = [normalizedEntity];
+    if (club) {
+      const normalizedClub = club.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+      if (normalizedClub && normalizedClub !== normalizedEntity) {
+        queries.push(normalizedClub);
+      }
+    }
+
+    const promises = queries.map(async (q) => {
+      try {
+        const response = await fetch(`https://gamma-api.polymarket.com/public-search?q=${encodeURIComponent(q)}&limit_per_type=30`);
+        if (!response.ok) {
+          logger.warn(`Polymarket public-search API HTTP error for query "${q}": ${response.status}`);
+          return [];
+        }
+        const data = await response.json();
+        return Array.isArray(data.events) ? data.events : [];
+      } catch (err) {
+        logger.error(`Polymarket public-search API fetch failed for query "${q}"`, { error: err.message });
+        return [];
+      }
+    });
+
+    const results = await Promise.all(promises);
+    
+    // Deduplicate events by ID
+    const seenEventIds = new Set();
+    const events = [];
+    for (const eventList of results) {
+      for (const ev of eventList) {
+        if (ev && ev.id && !seenEventIds.has(ev.id)) {
+          seenEventIds.add(ev.id);
+          events.push(ev);
+        }
+      }
+    }
 
     const matchedMarkets = [];
     const seenMarketIds = new Set();
