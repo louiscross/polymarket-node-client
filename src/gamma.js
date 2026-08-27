@@ -1,77 +1,4 @@
-import { config } from "../config/index.js";
 import { logger } from "./logger.js";
-import { sendstatusGeneralAlert } from "./alerting.js";
-
-export let clobClient = null;
-
-function parseClobTokenIds(field) {
-  if (!field) return [];
-  if (Array.isArray(field)) return field;
-  if (typeof field === "string") {
-    try {
-      return JSON.parse(field);
-    } catch (e) {
-      return [];
-    }
-  }
-  return [];
-}
-
-// Initialize Polymarket CLOB client if credentials exist
-export async function initPolymarketClient() {
-  if (config.dryRun) {
-    logger.info("Polymarket CLOB client running in DRY RUN mode (Read-Only).");
-    try {
-      clobClient = new ClobClient({
-        host: "https://clob.polymarket.com",
-        chain: Chain.POLYGON
-      });
-      logger.info("Read-only Polymarket CLOB Client initialized for public endpoints.");
-    } catch (e) {
-      logger.warn("Failed to initialize read-only CLOB client", { error: e.message });
-    }
-    return true;
-  }
-
-  const { privateKey, apiKey, apiSecret, apiPassphrase } = config.polymarket;
-
-  if (!privateKey) {
-    return false;
-  }
-
-  try {
-    const formattedKey = privateKey.startsWith("0x") ? privateKey : `0x${privateKey}`;
-    const account = privateKeyToAccount(formattedKey);
-
-    const credentials = apiKey && apiSecret && apiPassphrase ? {
-      key: apiKey,
-      secret: apiSecret,
-      passphrase: apiPassphrase
-    } : undefined;
-
-
-    clobClient = new ClobClient({
-      host: "https://clob.polymarket.com",
-      chain: Chain.POLYGON,
-      creds: credentials,
-    });
-
-    // Automatically derive API credentials dynamically if they are missing in .env!
-    if (!credentials) {
-      logger.info("Polymarket API Key credentials missing in environment variables. Deriving keys dynamically via EIP-712 wallet signature...");
-      clobClient.updateCreds(derivedCreds);
-      logger.info("Polymarket L2 API credentials derived successfully.");
-    }
-
-    logger.info(`Successfully initialized Polymarket EIP-712 CLOB Client. Wallet Address: ${account.address}`);
-    // Run initial balance check asynchronously
-    checkWalletBalance().catch(() => {});
-    return true;
-  } catch (error) {
-    logger.error("Failed to initialize Polymarket CLOB Client", { error: error.message });
-    return false;
-  }
-}
 
 /**
  * Smart helper to check if a market is relevant to a parsed entity.
@@ -113,11 +40,13 @@ function matchEntity(title, eventTitle, entity) {
 }
 
 /**
- * Searches Polymarket Gamma API for active markets matching the entity and target club.
+ * Searches Polymarket Gamma API for active prediction markets matching the entity and target club.
  * 
- * @param {string} entity - Name of player/manager
+ * @param {string} entity - Name of player/manager or subject
  * @param {string} club - Target club name (optional)
- * @returns {Promise<Object[]>} Match market details or empty array
+ * @param {boolean} includeClosed - Whether to include closed/resolved markets
+ * @param {string} eventType - The categorized event type (e.g. transfer, sacking, politics, etc.)
+ * @returns {Promise<Object[]>} List of matched market details
  */
 export async function findMarket(entity, club, includeClosed = false, eventType = "other") {
   if (!entity) return [];
@@ -214,10 +143,6 @@ export async function findMarket(entity, club, includeClosed = false, eventType 
       for (const m of event.markets) {
         if (seenMarketIds.has(m.id)) continue;
 
-        // Ensure the market is active/binary and accepting orders if required
-        if (!includeClosed && m.acceptingOrders === false) continue;
-        if (!m.clobTokenIds) continue;
-
         const questionText = m.question || m.title || event.title || "";
         const title = questionText.toLowerCase();
         const normalizedTitle = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -269,61 +194,60 @@ export async function findMarket(entity, club, includeClosed = false, eventType 
           }
         }
 
-        // Event relevance checks (expanded to include weather, politics, and sports performance)
-        const isTransferOrSacking = 
-          normalizedTitle.includes(normalizedEntity) || // If it mentions the entity directly, it is relevant
+        // Event relevance checks
+        const isRelevant = 
+          normalizedTitle.includes(normalizedEntity) || 
           normalizedTitle.includes("join") || 
           normalizedTitle.includes("sign") || 
           normalizedTitle.includes("transfer") || 
           normalizedTitle.includes("sacked") || 
-          normalizedTitle.includes("manager") ||
-          normalizedTitle.includes("leave") ||
-          normalizedTitle.includes("appoint") ||
-          normalizedTitle.includes("go to") ||
-          normalizedTitle.includes("move to") ||
-          normalizedTitle.includes("play") ||       
-          normalizedTitle.includes("playing") ||    
-          normalizedTitle.includes("squad") ||      
-          normalizedTitle.includes("call up") ||    
-          normalizedTitle.includes("called up") ||
-          normalizedTitle.includes("selection") ||  
-          normalizedTitle.includes("selected") ||
-          normalizedTitle.includes("signing") ||
-          normalizedTitle.includes("to ") ||
-          normalizedTitle.includes("contract") ||
+          normalizedTitle.includes("manager") || 
+          normalizedTitle.includes("leave") || 
+          normalizedTitle.includes("appoint") || 
+          normalizedTitle.includes("go to") || 
+          normalizedTitle.includes("move to") || 
+          normalizedTitle.includes("play") || 
+          normalizedTitle.includes("playing") || 
+          normalizedTitle.includes("squad") || 
+          normalizedTitle.includes("call up") || 
+          normalizedTitle.includes("called up") || 
+          normalizedTitle.includes("selection") || 
+          normalizedTitle.includes("selected") || 
+          normalizedTitle.includes("signing") || 
+          normalizedTitle.includes("to ") || 
+          normalizedTitle.includes("contract") || 
           normalizedTitle.includes("president") || 
-          normalizedTitle.includes("out as") ||     
-          normalizedTitle.includes("out by") ||
-          normalizedTitle.includes("impeached") ||
-          normalizedTitle.includes("removed") ||
-          // Expanded keywords:
-          normalizedTitle.includes("precipitation") ||
-          normalizedTitle.includes("temperature") ||
-          normalizedTitle.includes("weather") ||
-          normalizedTitle.includes("rain") ||
-          normalizedTitle.includes("snow") ||
-          normalizedTitle.includes("temp") ||
-          normalizedTitle.includes("degrees") ||
-          normalizedTitle.includes("celsius") ||
-          normalizedTitle.includes("fahrenheit") ||
-          normalizedTitle.includes("resign") ||
-          normalizedTitle.includes("election") ||
-          normalizedTitle.includes("vote") ||
-          normalizedTitle.includes("score") ||
-          normalizedTitle.includes("goal") ||
-          normalizedTitle.includes("goals") ||
-          normalizedTitle.includes("assist") ||
-          normalizedTitle.includes("assists") ||
-          normalizedTitle.includes("top goalscorer") ||
-          normalizedTitle.includes("scorer") ||
-          normalizedTitle.includes("win") ||
-          normalizedTitle.includes("beat") ||
+          normalizedTitle.includes("out as") || 
+          normalizedTitle.includes("out by") || 
+          normalizedTitle.includes("impeached") || 
+          normalizedTitle.includes("removed") || 
+          normalizedTitle.includes("precipitation") || 
+          normalizedTitle.includes("temperature") || 
+          normalizedTitle.includes("weather") || 
+          normalizedTitle.includes("rain") || 
+          normalizedTitle.includes("snow") || 
+          normalizedTitle.includes("temp") || 
+          normalizedTitle.includes("degrees") || 
+          normalizedTitle.includes("celsius") || 
+          normalizedTitle.includes("fahrenheit") || 
+          normalizedTitle.includes("resign") || 
+          normalizedTitle.includes("election") || 
+          normalizedTitle.includes("vote") || 
+          normalizedTitle.includes("score") || 
+          normalizedTitle.includes("goal") || 
+          normalizedTitle.includes("goals") || 
+          normalizedTitle.includes("assist") || 
+          normalizedTitle.includes("assists") || 
+          normalizedTitle.includes("top goalscorer") || 
+          normalizedTitle.includes("scorer") || 
+          normalizedTitle.includes("win") || 
+          normalizedTitle.includes("beat") || 
           (club && normalizedTitle.includes(normalizedEntity) && 
            (normalizedTitle.includes(club.toLowerCase()) || 
             normalizedEventSlug.includes(club.toLowerCase()) || 
             normalizedEventDescription.includes(club.toLowerCase())));
 
-        if (!isTransferOrSacking) continue;
+        if (!isRelevant) continue;
 
         // Parse current prices
         let yesPrice = 0.50;
@@ -366,10 +290,7 @@ export async function findMarket(entity, club, includeClosed = false, eventType 
           }
         }
 
-        // 3. CRITICAL RISK & COST MITIGATION SAFEGUARD:
-        // If a specific target club is resolved (e.g. "FC Cincinnati" or "Chelsea") and this is a transfer, signing, or sacking event,
-        // we strictly filter out any contract that does not mention the target club or its known aliases.
-        // This stops us from evaluating unrelated contracts (e.g. evaluating 20 Ronaldo markets when the news is about Cincinnati).
+        // 3. Filter against club aliases for transfer/signing/sacking events
         if (matches && club && ["transfer", "signing", "sacking"].includes(eventType)) {
           const clubLower = club.toLowerCase();
           const titleLower = normalizedTitle;
@@ -424,48 +345,4 @@ export async function findMarket(entity, club, includeClosed = false, eventType 
   }
 }
 
-/**
- * Submits a signed order to Polymarket CLOB. Supports Dry-Run simulation.
- * 
- * @param {Object} market - The matched market metadata
- * @param {string} side - "YES" or "NO" outcome
- * @returns {Promise<{success: boolean, price: number, size: number, tx: string|null}>} Result details
- */
-
-/**
- * Checks the live USDC balance of the Polymarket account.
- * Dispatches a alerting warning alert if the balance falls below thresholds.
- * 
- * @returns {Promise<number|null>} Live USDC balance or null on error
- */
-export async function checkWalletBalance() {
-  if (config.dryRun || !clobClient) {
-    logger.info("[BALANCE CHECK] Skipped in DRY RUN mode.");
-    return null;
-  }
-
-  try {
-    const response = await clobClient.getBalanceAllowance({ asset_type: "COLLATERAL" });
-    const usdcBalance = Number(response.balance);
-    
-    logger.info(`🏦 Live Account Balance Check: $${usdcBalance.toFixed(2)} USDC`);
-    
-    // Warning thresholds
-    if (usdcBalance < 5.00) {
-      const alertMsg = `⚠️ <b>CRITICAL WALLET BALANCE WARNING</b> ⚠️\n\nYour Polymarket wallet balance is critically low: <b>$${usdcBalance.toFixed(2)} USDC</b>.\n\nPlease top up your wallet to ensure trades can continue executing!`;
-      logger.warn(alertMsg);
-      // Dispatch alert to alerting
-      sendstatusGeneralAlert(alertMsg).catch(() => {});
-    } else if (usdcBalance < 15.00) {
-      const alertMsg = `⚠️ <b>WALLET BALANCE WARNING</b> ⚠️\n\nYour Polymarket wallet balance is low: <b>$${usdcBalance.toFixed(2)} USDC</b>.`;
-      logger.warn(alertMsg);
-      sendstatusGeneralAlert(alertMsg).catch(() => {});
-    }
-
-    return usdcBalance;
-  } catch (error) {
-    logger.error("Failed to check Polymarket account balance", { error: error.message });
-    return null;
-  }
-}
 
