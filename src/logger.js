@@ -1,50 +1,35 @@
-import fs from "fs";
-import path from "path";
-import { run } from "./db.js";
+export function createLogger(options = {}) {
+  const silent = Boolean(options.silent);
+  const sink = typeof options.sink === "function" ? options.sink : null;
 
-// Ensure logs directory exists
-const logDir = "logs";
-if (!fs.existsSync(logDir)) {
-  fs.mkdirSync(logDir);
-}
-
-const logFile = path.join(logDir, "app.log");
-const errorFile = path.join(logDir, "error.log");
-
-function formatMessage(level, message, meta) {
-  const timestamp = new Date().toISOString();
-  const metaStr = meta ? ` ${JSON.stringify(meta)}` : "";
-  return `[${timestamp}] [${level}] ${message}${metaStr}\n`;
-}
-
-function writeLog(level, message, meta) {
-  const timestamp = new Date().toISOString();
-  const msg = formatMessage(level, message, meta);
-  process.stdout.write(msg);
-  
-  fs.appendFileSync(logFile, msg);
-  if (level === "ERROR") {
-    fs.appendFileSync(errorFile, msg);
+  function emit(level, message, meta) {
+    if (silent) return;
+    const timestamp = new Date().toISOString();
+    const extra = meta ? ` ${JSON.stringify(meta)}` : "";
+    const line = `[${timestamp}] [${level}] ${message}${extra}`;
+    if (sink) {
+      sink(level, line);
+      return;
+    }
+    if (level === "ERROR") {
+      console.error(line);
+    } else if (level === "WARN") {
+      console.warn(line);
+    } else {
+      console.log(line);
+    }
   }
 
-  // Asynchronously log to the database (PostgreSQL/SQLite) without blocking
-  const metaStr = meta ? JSON.stringify(meta) : null;
-  run(
-    "INSERT INTO system_logs (level, message, meta, timestamp) VALUES (?, ?, ?, ?)",
-    [level, message, metaStr, timestamp]
-  ).catch(() => {
-    // Silent catch to prevent infinite feedback loop if DB encounters errors
+  return Object.freeze({
+    info: (message, meta) => emit("INFO", message, meta),
+    warn: (message, meta) => emit("WARN", message, meta),
+    error: (message, meta) =>
+      emit(
+        "ERROR",
+        message,
+        meta instanceof Error ? { message: meta.message, stack: meta.stack } : meta
+      ),
   });
 }
 
-export const logger = {
-  info(message, meta) {
-    writeLog("INFO", message, meta);
-  },
-  warn(message, meta) {
-    writeLog("WARN", message, meta);
-  },
-  error(message, meta) {
-    writeLog("ERROR", message, meta);
-  }
-};
+export const logger = createLogger();

@@ -1,0 +1,34 @@
+{
+  "name": "polymarket-node-client",
+  "version": "0.1.0",
+  "description": "Dependency-free ESM Node.js client for Polymarket Gamma public market search, entity matching, and read-only CLOB L2 HMAC authentication.",
+  "type": "module",
+  "main": "src/index.js",
+  "types": "src/index.d.ts",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./src/index.js",
+    "./gamma": "./src/gamma.js",
+    "./clob-auth": "./src/clobAuth.js",
+    "./logger": "./src/logger.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "polymarket",
+    "gamma",
+    "clob",
+    "hmac",
+    "nodejs"
+  ],
+  "author": "Louis Cross",
+  "license": "MIT"
+}

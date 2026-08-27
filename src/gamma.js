@@ -1,348 +1,251 @@
 import { logger } from "./logger.js";
 
+export const DEFAULT_GAMMA_URL = "https://gamma-api.polymarket.com";
+const DEFAULT_TIMEOUT_MS = 10_000;
+
+const TOPIC_KEYWORDS = Object.freeze({
+  weather: ["weather", "precipitation", "temperature", "rain", "snow", "storm", "wind", "celsius"],
+  politics: ["election", "president", "prime minister", "senate", "parliament", "governor", "vote"],
+  economics: ["inflation", "cpi", "interest rate", "gdp", "central bank", "bank of england", "fed"],
+});
+
+const POLITICS_TAGS = new Set(["politics", "elections", "election", "global-elections", "uk-politics"]);
+const SPORTS_TAGS = new Set(["sports", "soccer", "football", "golf", "nfl", "nba", "tennis"]);
+const WEATHER_TAGS = new Set(["weather", "climate", "science"]);
+
 /**
- * Smart helper to check if a market is relevant to a parsed entity.
- * Supports person names (matching full name or surname) and general topics.
+ * Strips accents, folds to lowercase, and collapses repeated whitespace.
  */
-function matchEntity(title, eventTitle, entity) {
-  if (!entity) return false;
-  const titleLower = title.toLowerCase();
-  const eventTitleLower = eventTitle.toLowerCase();
-  const entityLower = entity.toLowerCase();
-  
-  // Topic matching: Weather
-  if (entityLower === "weather") {
-    const weatherKeywords = ["weather", "precipitation", "temperature", "temp", "rain", "snow", "degrees", "celsius", "fahrenheit", "storm", "hot", "cold", "forecast", "sun", "sunny", "wind", "windy"];
-    return weatherKeywords.some(kw => titleLower.includes(kw) || eventTitleLower.includes(kw));
+export function normalizeText(value) {
+  if (typeof value !== "string") return "";
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Parses outcome prices safely without fabricating defaults when absent.
+ */
+export function parseOutcomePrices(market) {
+  if (!market || typeof market !== "object") {
+    return Object.freeze({ yesPrice: null, noPrice: null });
   }
-  
-  // Topic matching: Politics
-  if (entityLower === "politics" || entityLower === "election" || entityLower === "trump") {
-    const politicsKeywords = ["president", "election", "vote", "resign", "impeach", "senate", "house", "governor", "mayor", "court", "ruling", "office", "administration", "trump"];
-    return politicsKeywords.some(kw => titleLower.includes(kw) || eventTitleLower.includes(kw));
+  try {
+    const raw =
+      typeof market.outcomePrices === "string"
+        ? JSON.parse(market.outcomePrices)
+        : market.outcomePrices;
+    if (Array.isArray(raw) && raw.length >= 2) {
+      const yes = Number(raw[0]);
+      const no = Number(raw[1]);
+      if (Number.isFinite(yes) && Number.isFinite(no)) {
+        return Object.freeze({ yesPrice: yes, noPrice: no });
+      }
+    }
+  } catch {
+    // Fall through to scalar market.price if outcomePrices JSON is malformed.
   }
-  
-  // Person/Object matching: Direct substring check (contains name)
-  if (titleLower.includes(entityLower) || eventTitleLower.includes(entityLower)) {
-    return true;
-  }
-  
-  // Handle full name to surname/parts matching (e.g. "Lewis Hall" matches "Hall", "Massimiliano Allegri" matches "Allegri")
-  const words = entityLower.split(/\s+/).filter(w => w.length > 2);
-  if (words.length > 1) {
-    const surname = words[words.length - 1];
-    if (titleLower.includes(surname) || eventTitleLower.includes(surname)) {
-      return true;
+
+  if (market.price !== undefined && market.price !== null) {
+    const yes = Number(market.price);
+    if (Number.isFinite(yes)) {
+      return Object.freeze({ yesPrice: yes, noPrice: Number((1 - yes).toFixed(4)) });
     }
   }
-  
+  return Object.freeze({ yesPrice: null, noPrice: null });
+}
+
+/**
+ * Checks whether a normalized contract title/event title matches a query or topic.
+ */
+export function matchEntity(title, eventTitle, entity) {
+  const normalizedEntity = normalizeText(entity);
+  if (!normalizedEntity) return false;
+
+  const titleNorm = normalizeText(title);
+  const eventNorm = normalizeText(eventTitle);
+
+  const topicWords = TOPIC_KEYWORDS[normalizedEntity];
+  if (topicWords) {
+    return topicWords.some((kw) => titleNorm.includes(kw) || eventNorm.includes(kw));
+  }
+
+  if (titleNorm.includes(normalizedEntity) || eventNorm.includes(normalizedEntity)) {
+    return true;
+  }
+
+  const parts = normalizedEntity.split(" ").filter((word) => word.length > 2);
+  if (parts.length > 1) {
+    const surname = parts[parts.length - 1];
+    const boundary = new RegExp(`(?:^|\\W)${surname.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|\\W)`);
+    return boundary.test(titleNorm) || boundary.test(eventNorm);
+  }
   return false;
 }
 
 /**
- * Searches Polymarket Gamma API for active prediction markets matching the entity and target club.
- * 
- * @param {string} entity - Name of player/manager or subject
- * @param {string} club - Target club name (optional)
- * @param {boolean} includeClosed - Whether to include closed/resolved markets
- * @param {string} eventType - The categorized event type (e.g. transfer, sacking, politics, etc.)
- * @returns {Promise<Object[]>} List of matched market details
+ * Filters cross-category false positives using event tags and normalized title text.
  */
-export async function findMarket(entity, club, includeClosed = false, eventType = "other") {
-  if (!entity) return [];
+export function matchesCategory(eventTags, titleNorm, category) {
+  const cat = normalizeText(category || "all");
+  if (!cat || cat === "all" || cat === "other") return true;
 
-  // Normalize inputs (strip accents and lowercase)
-  const normalizedEntity = entity.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  
+  const tags = new Set((eventTags || []).map((tag) => normalizeText(tag)));
+  const hasPolitics = [...tags].some((t) => POLITICS_TAGS.has(t));
+  const hasSports = [...tags].some((t) => SPORTS_TAGS.has(t));
+  const hasWeather = [...tags].some((t) => WEATHER_TAGS.has(t));
+
+  if (cat === "sports" || cat === "transfer") {
+    if (hasPolitics && !hasSports) return false;
+    return !/\b(election|senate|governor|parliament|prime minister)\b/.test(titleNorm);
+  }
+  if (cat === "politics") {
+    return !(hasSports && !hasPolitics);
+  }
+  if (cat === "weather") {
+    return !(hasSports && !hasWeather);
+  }
+  return true;
+}
+
+/**
+ * Fetches public Gamma search events for a single query string.
+ */
+export async function searchGammaEvents(
+  query,
+  {
+    baseUrl = DEFAULT_GAMMA_URL,
+    limit = 30,
+    fetchImpl = globalThis.fetch,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+  } = {}
+) {
+  const cleanQuery = normalizeText(query);
+  if (!cleanQuery) return [];
+
+  const root = baseUrl.replace(/\/$/, "");
+  const url = `${root}/public-search?q=${encodeURIComponent(cleanQuery)}&limit_per_type=${limit}`;
+  const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!response.ok) {
+    logger.warn(`Polymarket public-search HTTP ${response.status} for query "${cleanQuery}"`);
+    return [];
+  }
+  const payload = await response.json();
+  return Array.isArray(payload?.events) ? payload.events : [];
+}
+
+function buildContract(market, event) {
+  const question = String(market.question || market.title || event.title || "");
+  const { yesPrice, noPrice } = parseOutcomePrices(market);
+  return Object.freeze({
+    id: String(market.id),
+    question,
+    title: question,
+    slug: String(event.slug || ""),
+    active: event.active !== false,
+    closed: Boolean(event.closed),
+    yesPrice,
+    noPrice,
+    volume: Number.isFinite(Number(market.volume)) ? Number(market.volume) : null,
+    liquidity: Number.isFinite(Number(market.liquidity)) ? Number(market.liquidity) : null,
+  });
+}
+
+function deduplicateEvents(lists) {
+  const seen = new Set();
+  const out = [];
+  for (const list of lists) {
+    for (const ev of list) {
+      if (ev && ev.id && !seen.has(ev.id)) {
+        seen.add(ev.id);
+        out.push(ev);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Searches active or historical Polymarket Gamma contracts matching a subject query.
+ */
+export async function findMarkets({
+  query,
+  context = "",
+  includeClosed = false,
+  category = "all",
+  limit = 30,
+  baseUrl = DEFAULT_GAMMA_URL,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
+  const cleanQuery = normalizeText(query);
+  if (!cleanQuery) return [];
+
+  const cleanContext = normalizeText(context);
+  const queries = cleanContext && cleanContext !== cleanQuery ? [cleanQuery, cleanContext] : [cleanQuery];
+
   try {
-    const queries = [normalizedEntity];
-    if (club) {
-      const normalizedClub = club.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-      if (normalizedClub && normalizedClub !== normalizedEntity) {
-        queries.push(normalizedClub);
-      }
-    }
-
-    const promises = queries.map(async (q) => {
-      try {
-        const response = await fetch(`https://gamma-api.polymarket.com/public-search?q=${encodeURIComponent(q)}&limit_per_type=30`);
-        if (!response.ok) {
-          logger.warn(`Polymarket public-search API HTTP error for query "${q}": ${response.status}`);
-          return [];
-        }
-        const data = await response.json();
-        return Array.isArray(data.events) ? data.events : [];
-      } catch (err) {
-        logger.error(`Polymarket public-search API fetch failed for query "${q}"`, { error: err.message });
-        return [];
-      }
-    });
-
-    const results = await Promise.all(promises);
-    
-    // Deduplicate events by ID
-    const seenEventIds = new Set();
-    const events = [];
-    for (const eventList of results) {
-      for (const ev of eventList) {
-        if (ev && ev.id && !seenEventIds.has(ev.id)) {
-          seenEventIds.add(ev.id);
-          events.push(ev);
-        }
-      }
-    }
-
-    const matchedMarkets = [];
-    const seenMarketIds = new Set();
+    const eventLists = await Promise.all(
+      queries.map((q) => searchGammaEvents(q, { baseUrl, limit, fetchImpl, timeoutMs }))
+    );
+    const events = deduplicateEvents(eventLists);
+    const matched = [];
+    const seenMarkets = new Set();
 
     for (const event of events) {
-      // Apply event filters
-      if (!includeClosed && (event.active === false || event.closed === true)) {
-        continue;
-      }
-
-      const eventTitle = (event.title || "").toLowerCase();
-      const eventSlug = (event.slug || "").toLowerCase();
-      const eventDescription = (event.description || "").toLowerCase();
-
-      const normalizedEventTitle = eventTitle.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-      const normalizedEventSlug = eventSlug.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-      const normalizedEventDescription = eventDescription.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-
+      if (!includeClosed && (event.active === false || event.closed === true)) continue;
       if (!Array.isArray(event.markets)) continue;
 
-      const eventTags = Array.isArray(event.tags) ? event.tags.map(t => (t.slug || "").toLowerCase()) : [];
-      
-      const isSportsEvent = ["transfer", "signing", "sacking", "performance"].includes(eventType);
-      const isPoliticsEvent = eventType === "politics";
-      const isWeatherEvent = eventType === "weather";
+      const tags = Array.isArray(event.tags) ? event.tags.map((t) => t?.slug || "") : [];
+      const eventTitle = String(event.title || "");
+      const eventDesc = normalizeText(event.description || "");
+      const eventSlug = normalizeText(event.slug || "");
 
-      if (isSportsEvent) {
-        const hasPoliticsTag = eventTags.some(tag => tag.includes("politics") || tag.includes("election") || tag.includes("primary") || tag.includes("primaries") || tag.includes("president") || tag.includes("government") || tag.includes("governor") || tag.includes("mayor"));
-        if (hasPoliticsTag) {
-          continue;
-        }
-      }
+      for (const market of event.markets) {
+        if (!market || !market.id || seenMarkets.has(market.id)) continue;
+        const contract = buildContract(market, event);
+        const titleNorm = normalizeText(contract.question);
+        if (!matchesCategory(tags, titleNorm, category)) continue;
 
-      if (isPoliticsEvent) {
-        const hasPoliticsTag = eventTags.some(tag => tag.includes("politics") || tag.includes("election") || tag.includes("primary") || tag.includes("primaries") || tag.includes("president") || tag.includes("government") || tag.includes("global-elections"));
-        const hasSportsTag = eventTags.some(tag => tag.includes("sports") || tag.includes("soccer") || tag.includes("football") || tag.includes("nfl") || tag.includes("nba") || tag.includes("ufc"));
-        if (hasSportsTag && !hasPoliticsTag) {
-          continue;
-        }
-      }
+        const matchedEntity = matchEntity(contract.question, eventTitle, cleanQuery);
+        const matchedContext =
+          !cleanContext ||
+          titleNorm.includes(cleanContext) ||
+          eventSlug.includes(cleanContext) ||
+          eventDesc.includes(cleanContext);
 
-      if (isWeatherEvent) {
-        const hasWeatherTag = eventTags.some(tag => tag.includes("weather") || tag.includes("climate") || tag.includes("science"));
-        const hasSportsTag = eventTags.some(tag => tag.includes("sports") || tag.includes("soccer") || tag.includes("football") || tag.includes("nfl"));
-        if (hasSportsTag && !hasWeatherTag) {
-          continue;
-        }
-      }
-
-      for (const m of event.markets) {
-        if (seenMarketIds.has(m.id)) continue;
-
-        const questionText = m.question || m.title || event.title || "";
-        const title = questionText.toLowerCase();
-        const normalizedTitle = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-
-        if (isSportsEvent) {
-          // Reject political keyword matches in the market question/title
-          const hasPoliticsKeywords = 
-            normalizedTitle.includes("election") || 
-            normalizedTitle.includes("governor") || 
-            normalizedTitle.includes("senate") || 
-            normalizedTitle.includes("house") || 
-            normalizedTitle.includes("mayor") || 
-            normalizedTitle.includes("democrat") || 
-            normalizedTitle.includes("republican") || 
-            normalizedTitle.includes("primary") || 
-            normalizedTitle.includes("primaries") || 
-            normalizedTitle.includes("gop") || 
-            normalizedTitle.includes("white house") || 
-            normalizedTitle.includes("parliament") || 
-            normalizedTitle.includes("chancellor");
-          
-          // Allow if there are sports context clues
-          const hasSportsClues = 
-            normalizedTitle.includes("fc") || 
-            normalizedTitle.includes("club") || 
-            normalizedTitle.includes("join") || 
-            normalizedTitle.includes("transfer") || 
-            normalizedTitle.includes("sign") || 
-            normalizedTitle.includes("squad") || 
-            normalizedTitle.includes("play");
-            
-          if (hasPoliticsKeywords && !hasSportsClues) {
-            continue;
-          }
-        }
-
-        if (eventType === "performance") {
-          // Reject transfer-specific market questions if the news is strictly about international performance/squads
-          const isTransferMarket = 
-            (normalizedTitle.includes("play for") && (normalizedTitle.includes("next?") || normalizedTitle.includes("next club") || normalizedTitle.includes("another team"))) ||
-            normalizedTitle.includes("join") ||
-            normalizedTitle.includes("transfer") ||
-            normalizedTitle.includes("play for team") ||
-            normalizedTitle.includes("another team next") ||
-            /team [a-z] next/.test(normalizedTitle);
-            
-          if (isTransferMarket) {
-            continue;
-          }
-        }
-
-        // Event relevance checks
-        const isRelevant = 
-          normalizedTitle.includes(normalizedEntity) || 
-          normalizedTitle.includes("join") || 
-          normalizedTitle.includes("sign") || 
-          normalizedTitle.includes("transfer") || 
-          normalizedTitle.includes("sacked") || 
-          normalizedTitle.includes("manager") || 
-          normalizedTitle.includes("leave") || 
-          normalizedTitle.includes("appoint") || 
-          normalizedTitle.includes("go to") || 
-          normalizedTitle.includes("move to") || 
-          normalizedTitle.includes("play") || 
-          normalizedTitle.includes("playing") || 
-          normalizedTitle.includes("squad") || 
-          normalizedTitle.includes("call up") || 
-          normalizedTitle.includes("called up") || 
-          normalizedTitle.includes("selection") || 
-          normalizedTitle.includes("selected") || 
-          normalizedTitle.includes("signing") || 
-          normalizedTitle.includes("to ") || 
-          normalizedTitle.includes("contract") || 
-          normalizedTitle.includes("president") || 
-          normalizedTitle.includes("out as") || 
-          normalizedTitle.includes("out by") || 
-          normalizedTitle.includes("impeached") || 
-          normalizedTitle.includes("removed") || 
-          normalizedTitle.includes("precipitation") || 
-          normalizedTitle.includes("temperature") || 
-          normalizedTitle.includes("weather") || 
-          normalizedTitle.includes("rain") || 
-          normalizedTitle.includes("snow") || 
-          normalizedTitle.includes("temp") || 
-          normalizedTitle.includes("degrees") || 
-          normalizedTitle.includes("celsius") || 
-          normalizedTitle.includes("fahrenheit") || 
-          normalizedTitle.includes("resign") || 
-          normalizedTitle.includes("election") || 
-          normalizedTitle.includes("vote") || 
-          normalizedTitle.includes("score") || 
-          normalizedTitle.includes("goal") || 
-          normalizedTitle.includes("goals") || 
-          normalizedTitle.includes("assist") || 
-          normalizedTitle.includes("assists") || 
-          normalizedTitle.includes("top goalscorer") || 
-          normalizedTitle.includes("scorer") || 
-          normalizedTitle.includes("win") || 
-          normalizedTitle.includes("beat") || 
-          (club && normalizedTitle.includes(normalizedEntity) && 
-           (normalizedTitle.includes(club.toLowerCase()) || 
-            normalizedEventSlug.includes(club.toLowerCase()) || 
-            normalizedEventDescription.includes(club.toLowerCase())));
-
-        if (!isRelevant) continue;
-
-        // Parse current prices
-        let yesPrice = 0.50;
-        let noPrice = 0.50;
-        try {
-          if (m.outcomePrices) {
-            const prices = typeof m.outcomePrices === "string" ? JSON.parse(m.outcomePrices) : m.outcomePrices;
-            yesPrice = Number(prices[0] || 0.50);
-            noPrice = Number(prices[1] || 0.50);
-          } else if (m.price) {
-            yesPrice = Number(m.price);
-            noPrice = 1.00 - yesPrice;
-          }
-        } catch (e) {
-          if (m.price) {
-            yesPrice = Number(m.price);
-            noPrice = 1.00 - yesPrice;
-          }
-        }
-
-        m.yesPrice = yesPrice;
-        m.noPrice = noPrice;
-        m.slug = event.slug; 
-        m.title = questionText;
-
-        // Match check logic:
-        let matches = false;
-
-        // 1. Check if it matches the entity using our smart entity matching helper
-        if (matchEntity(normalizedTitle, normalizedEventTitle, normalizedEntity)) {
-          matches = true;
-        }
-
-        // 2. If entity is generic or null, match based on target club / location
-        const isTopicOrNull = !normalizedEntity || normalizedEntity === "manager" || normalizedEntity === "coach" || normalizedEntity === "weather" || normalizedEntity === "politics";
-        if (isTopicOrNull && club) {
-          const clubLower = club.toLowerCase();
-          if (normalizedTitle.includes(clubLower) || normalizedEventSlug.includes(clubLower) || normalizedEventDescription.includes(clubLower)) {
-            matches = true;
-          }
-        }
-
-        // 3. Filter against club aliases for transfer/signing/sacking events
-        if (matches && club && ["transfer", "signing", "sacking"].includes(eventType)) {
-          const clubLower = club.toLowerCase();
-          const titleLower = normalizedTitle;
-          const descLower = normalizedEventDescription;
-          const slugLower = normalizedEventSlug;
-
-          const clubWords = clubLower.split(/\s+/).filter(w => w.length > 2);
-          const hasDirectMatch = clubWords.length > 0 && clubWords.some(w => titleLower.includes(w) || descLower.includes(w) || slugLower.includes(w));
-
-          let hasAliasMatch = false;
-          const CLUB_ALIASES = {
-            "al-hilal": ["saudi", "spl", "pro league"],
-            "al-nassr": ["saudi", "spl", "pro league"],
-            "manchester united": ["united", "mufc"],
-            "manchester city": ["city", "mancity"],
-            "real madrid": ["madrid", "la liga"],
-            "barcelona": ["barca", "la liga"],
-            "fc cincinnati": ["cincinnati", "mls"],
-            "chelsea": ["premier league"],
-            "bayern munich": ["bayern", "bundesliga"],
-            "psg": ["paris", "ligue 1"],
-            "juventus": ["juve", "serie a"],
-            "inter miami": ["miami", "mls"]
-          };
-
-          for (const [key, aliases] of Object.entries(CLUB_ALIASES)) {
-            if (clubLower.includes(key) || key.includes(clubLower)) {
-              if (aliases.some(alias => titleLower.includes(alias) || descLower.includes(alias))) {
-                hasAliasMatch = true;
-                break;
-              }
-            }
-          }
-
-          if (!hasDirectMatch && !hasAliasMatch) {
-            matches = false;
-          }
-        }
-
-        if (matches) {
-          seenMarketIds.add(m.id);
-          matchedMarkets.push(m);
+        if (matchedEntity && matchedContext) {
+          seenMarkets.add(market.id);
+          matched.push(contract);
         }
       }
     }
 
-    logger.info(`Matched ${matchedMarkets.length} Polymarket contracts for entity "${entity}".`);
-    return matchedMarkets;
-  } catch (error) {
-    logger.error("Error searching Polymarket public-search API", { error: error.message, entity });
-    return [];
+    return Object.freeze(matched);
+  } catch (err) {
+    logger.error("Polymarket Gamma search failed", err);
+    return Object.freeze([]);
   }
 }
 
-
+/**
+ * Positional convenience wrapper around findMarkets.
+ */
+export async function findMarket(
+  entity,
+  context = "",
+  includeClosed = false,
+  category = "all",
+  options = {}
+) {
+  return findMarkets({
+    query: entity,
+    context,
+    includeClosed,
+    category,
+    ...options,
+  });
+}
